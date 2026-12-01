@@ -349,6 +349,16 @@ def test_tiktok_rounded_unit_price_preserves_paid_total(quantity,unit,subtotal,a
     assert source.total==subtotal
 
 
+def test_multi_sku_order_with_one_penny_rounding():
+    detail=DETAIL.replace('1 item included','3 items included').replace('£6.99','£27.73')
+    detail=detail.replace('£27.73 x 1','£8.24 x 1\nSKU ID: 1729753399731329159\nHandled board\nSmall handle\n£9.74 x 2')
+    order=parse_detail(detail,'7496165985360775303','576970938340776741',
+                       {'1729826906594384007':250,'1729753399731329159':700})
+    order.validate()
+    assert [(item['quantity'],item['unit_price']) for item in order.items]==[(1,'8.24'),(1,'9.74'),(1,'9.75')]
+    assert sum(item['quantity'] for item in order.items)==3
+
+
 def test_tiktok_incomplete_item_subtotal_is_still_rejected():
     with pytest.raises(OrderProblem,match='subtotal'):
         parse_detail(DETAIL.replace('Item(s) subtotal after discounts\n£6.99',
