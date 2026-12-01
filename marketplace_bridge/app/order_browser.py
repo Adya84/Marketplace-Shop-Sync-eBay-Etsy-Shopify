@@ -111,18 +111,20 @@ def parse_detail(text,shop_id,order_id,weights):
     visible_total = sum((money(item['unit_price']) * item['quantity'] for item in items), money('0.00'))
     if subtotal != visible_total:
         # TikTok can round the displayed unit price while retaining the exact
-        # subtotal. For a single SKU, use that penny on one unit of the same item.
+        # subtotal. Reconcile a penny on the uniquely identified multi-unit SKU.
         difference = subtotal - visible_total
         counts = [int(match[1]) for value in values
                   if (match := re.fullmatch(r'(?:1 parcel,\s*)?(\d+) items? included', value))]
-        if (len(items) != 1 or items[0]['quantity'] < 2 or counts != [items[0]['quantity']]
+        candidates=[index for index,item in enumerate(items) if item['quantity']>=2]
+        if (len(candidates)!=1 or counts != [sum(item['quantity'] for item in items)]
                 or abs(difference) != money('0.01')
-                or money(items[0]['unit_price']) + difference < 0):
+                or money(items[candidates[0]]['unit_price']) + difference < 0):
             raise OrderProblem('Source item subtotal does not match the visible items; review before importing')
-        item = items[0]
+        index=candidates[0]
+        item = items[index]
         adjusted_price = money(item['unit_price']) + difference
-        items = [dict(item, quantity=item['quantity'] - 1),
-                 dict(item, quantity=1, unit_price=str(adjusted_price))]
+        items[index:index+1] = [dict(item, quantity=item['quantity'] - 1),
+                               dict(item, quantity=1, unit_price=str(adjusted_price))]
     parcel=[re.match(r'(\d+) parcels?(?:, \d+ items? included)?$',v) for v in values]
     parcel=[m[1] for m in parcel if m]
     if parcel!=['1']: raise OrderProblem('Multiple or unknown parcels require review')
