@@ -60,7 +60,12 @@ def mount_etsy_orders(app,core,shopify_factory):
                     detail=await source._get(f'/v3/application/shops/{source.shop_id}/receipts/{identity}')
                     if str(detail.get('receipt_id'))!=identity: raise OrderProblem('Etsy returned a different receipt; scan stopped')
                     try:
-                        order=parse_receipt(detail,source.shop_id,cfg['weights'])
+                        order=parse_receipt(detail,source.shop_id,store.settings()['weights'])
+                        remembered=store.settings()['weights']
+                        for item in order.items:
+                            if item.get('weight_grams'):
+                                remembered.setdefault(item['weight_key'],item['weight_grams'])
+                        store.configure(weights=remembered)
                     except OrderProblem as exc:
                         states.append('review')
                         reviews=store.settings().get('source_reviews',{})
@@ -126,12 +131,25 @@ def mount_etsy_orders(app,core,shopify_factory):
             next_scan_seconds=next_scan_seconds(cfg['enabled'],lock.locked(),completed,time.monotonic()),rows=rows,
             saved_at=cfg.get('settings_saved_at'),weights=cfg['weights'])
 
+    @app.post('/orders/etsy/weights')
+    async def save_weight(request:Request):
+        value=await request.json()
+        if (set(value)!={'key','grams'} or not isinstance(value['key'],str)
+            or not re.fullmatch(r'\d+:(?:\d+|None|v[0-9a-f]{32})',value['key'])
+            or type(value['grams']) is not int or not 1<=value['grams']<=100000):
+            raise HTTPException(400,'Enter a weight of 1-100000 grams per item')
+        weights=store.settings()['weights']
+        weights[value['key']]=value['grams']
+        stamp=datetime.now(timezone.utc).isoformat()
+        store.configure(weights=weights,settings_saved_at=stamp)
+        return {'saved_at':stamp}
+
     @app.post('/orders/etsy/settings')
     async def settings(request:Request):
         value=await request.json();old=store.settings()
         if lock.locked():raise HTTPException(409,'Wait for the Etsy scan to finish before saving settings')
         if set(value)!={'enabled','weights','target_shop'} or type(value['enabled']) is not bool or not isinstance(value['weights'],dict):raise HTTPException(400,'Invalid Etsy settings')
-        if any(not re.fullmatch(r'\d+:(?:\d+|None)',key) or type(weight) is not int or not 1<=weight<=100000 for key,weight in value['weights'].items()):raise HTTPException(400,'Each Etsy item weight must be 1–100000 grams')
+        if any(not re.fullmatch(r'\d+:(?:\d+|None|v[0-9a-f]{32})',key) or type(weight) is not int or not 1<=weight<=100000 for key,weight in value['weights'].items()):raise HTTPException(400,'Each Etsy item weight must be 1–100000 grams')
         try:
             credential=config_source();target=core.get_credentials('shopify').get('shop_domain')
         except Exception:

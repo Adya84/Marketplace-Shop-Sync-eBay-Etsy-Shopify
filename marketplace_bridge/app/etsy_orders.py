@@ -1,4 +1,6 @@
 """Read-only Etsy receipts. No browser session or tracking writes."""
+import hashlib
+import json
 from decimal import Decimal
 from html import unescape
 from .order_models import SourceOrder, OrderProblem, money
@@ -13,6 +15,22 @@ def etsy_money(value):
     return money(Decimal(amount)/Decimal(divisor))
 
 
+def item_weight_key(transaction):
+    """Keep physical variants distinct, independent of Etsy inventory product IDs."""
+    options=[]
+    for option in transaction.get('variations') or []:
+        name=unescape(str(option.get('formatted_name') or '')).strip().casefold()
+        if str(option.get('property_id'))=='509' or name in {'personalization','personalisation'}:
+            continue
+        identity=str(option.get('property_id') or name)
+        value=str(option.get('value_id') or unescape(str(option.get('formatted_value') or '')).strip().casefold())
+        options.append((identity,value))
+    # SKU is a fallback for listings without selected variations.
+    identity=sorted(options) or [('sku',str(transaction.get('sku') or 'default'))]
+    digest=hashlib.sha256(json.dumps(identity,ensure_ascii=True).encode()).hexdigest()[:32]
+    return f"{transaction.get('listing_id')}:v{digest}"
+
+
 def parse_receipt(receipt,shop_id,weights):
     if receipt.get('is_paid') is not True or receipt.get('is_shipped') is not False:
         raise OrderProblem('Etsy order is not paid and unshipped')
@@ -24,11 +42,12 @@ def parse_receipt(receipt,shop_id,weights):
     for transaction in receipt.get('transactions') or []:
         if transaction.get('is_digital') is not False:
             raise OrderProblem('Etsy item is digital or its physical status is unverified')
-        key=f"{transaction.get('listing_id')}:{transaction.get('product_id')}"
+        key=item_weight_key(transaction)
+        legacy=f"{transaction.get('listing_id')}:{transaction.get('product_id')}"
         options='; '.join(unescape(str(v.get('formatted_name') or 'Option'))+': '+unescape(str(v.get('formatted_value') or '')) for v in transaction.get('variations') or [])
         items.append(dict(title=unescape(str(transaction.get('title') or '')),variant=options,
             sku=str(transaction.get('sku') or key),quantity=transaction.get('quantity'),
-            unit_price=str(etsy_money(transaction.get('price'))),weight_grams=weights.get(key),weight_key=key))
+            unit_price=str(etsy_money(transaction.get('price'))),weight_grams=weights.get(key,weights.get(legacy)),weight_key=key))
     tax=Decimal('0')
     for field in ('total_tax_cost','total_vat_cost'):
         if receipt.get(field) is not None: tax+=etsy_money(receipt[field])

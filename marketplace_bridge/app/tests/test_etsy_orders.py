@@ -125,3 +125,18 @@ async def test_filtered_history_does_not_hide_later_open_receipts():
             assert params['offset']==2
             return {'count':3,'results':[{'receipt_id':3,'is_paid':True,'is_shipped':False}]}
     assert [x['receipt_id'] for x in await list_receipts(Client())]==[3]
+
+def test_saved_weight_survives_product_id_and_personalisation_changes():
+    first=receipt()
+    first['transactions'][0]['variations']=[
+        {'property_id':100,'value_id':10,'formatted_name':'Size','formatted_value':'Small'},
+        {'property_id':509,'formatted_name':'Personalization','formatted_value':'Jane'}]
+    order=parse_receipt(first,'12345',{'123:456':700})
+    key=order.items[0]['weight_key']
+    second=receipt()
+    second['transactions'][0].update(product_id=999,variations=[
+        {'property_id':509,'formatted_name':'Personalization','formatted_value':'John'},
+        {'property_id':100,'value_id':10,'formatted_name':'Size','formatted_value':'Small'}])
+    assert parse_receipt(second,'12345',{key:700}).items[0]['weight_grams']==700
+    second['transactions'][0]['variations'][1]['value_id']=20
+    assert parse_receipt(second,'12345',{key:700}).items[0]['weight_grams'] is None

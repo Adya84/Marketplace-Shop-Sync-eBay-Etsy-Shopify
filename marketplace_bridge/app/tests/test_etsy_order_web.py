@@ -51,6 +51,8 @@ def test_etsy_preview_import_reconcile_and_separate_ledger(tmp_path,monkeypatch)
         assert created==[]
         assert etsy.settings()['preview_verified'] is True
         assert client.get('/orders/etsy/status').json()['latest_run']['counts']['ready']==1
+        from app.etsy_orders import item_weight_key
+        assert reopened.settings()['weights'][item_weight_key(receipt()['transactions'][0])]==700
         assert client.post('/orders/etsy/import',headers=headers).status_code==200
         assert finished.wait(3);finished.clear()
         assert created==['1234567890']
@@ -73,3 +75,23 @@ def test_etsy_preview_import_reconcile_and_separate_ledger(tmp_path,monkeypatch)
         assert 'Reconnect Etsy' in result['latest_run']['message']
         assert 'private' not in str(result) and result['automatic'] is False
     assert saved
+
+
+def test_inline_weight_saves_persist_without_changing_automatic_import(tmp_path,monkeypatch):
+    from app.order_store import OrderStore
+    monkeypatch.setenv('BRIDGE_DEVELOPMENT','1')
+    core=SimpleNamespace(settings=SimpleNamespace(data_dir=tmp_path),secrets=SecretBox.from_file(tmp_path/'key'))
+    app=FastAPI();mount_orders(app,core,lambda _:None)
+    store=mount_etsy_orders(app,core,lambda _:None)
+    with TestClient(app) as client:
+        store.configure(enabled=True,weights={'123:456':700},preview_verified=True)
+        csrf=re.search(r'"csrf": "([^"]+)"',client.get('/orders').text)[1]
+        headers={'x-order-csrf':csrf}
+        key='123:v'+'a'*32
+        assert client.post('/orders/etsy/weights',json={'key':key,'grams':400}).status_code==403
+        for grams in [0,-1,True,1.5,100001]:
+            assert client.post('/orders/etsy/weights',json={'key':key,'grams':grams},headers=headers).status_code==400
+        assert client.post('/orders/etsy/weights',json={'key':key,'grams':400},headers=headers).status_code==200
+        reopened=OrderStore(tmp_path/'etsy-orders.db',core.secrets).settings()
+        assert reopened['weights']=={'123:456':700,key:400}
+        assert reopened['enabled'] is True and reopened['preview_verified'] is True
