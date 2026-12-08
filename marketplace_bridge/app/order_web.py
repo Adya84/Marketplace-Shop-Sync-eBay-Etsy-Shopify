@@ -118,14 +118,21 @@ def mount_orders(app,core,client_factory):
                 ids=await asyncio.to_thread(browser.scan_ids)
                 store.configure(active_packing_ids=ids)
                 sync=OrderSync(store,shopify)
-                ready=0; failures=0
+                ready=0; failures=0; skipped=0
                 pending=list(dict.fromkeys(ids))
                 for position,order_id in enumerate(pending,1):
                     ledger_lock=order_lock(config['shop_id'],order_id)
                     if ledger_lock.locked():
                         continue
+                    # The durable link already proves this import completed. Avoid
+                    # opening TikTok detail or repeating Shopify lookups; the
+                    # independent tracking worker handles subsequent shipments.
+                    known=store.get(config['shop_id'],order_id)
+                    if known and known['state']=='linked' and known.get('shopify_id'):
+                        states.append('linked');ready+=1;skipped+=1
+                        continue
                     stage='order verification'
-                    store.configure(last_message=f'Checking order {position} of {len(pending)}…')
+                    store.configure(last_message=f'Checking order {position} of {len(pending)}… ({skipped} already imported, skipped)')
                     try:
                         order=await asyncio.to_thread(browser.detail,order_id)
                     except SignInRequired:
@@ -163,7 +170,7 @@ def mount_orders(app,core,client_factory):
                 run.update(state='completed',completed_at=datetime.now(timezone.utc).isoformat(),counts=summarize_run(states,writes,imported))
                 store.configure(latest_run=run)
                 store.configure(last_success_at=datetime.now(timezone.utc).isoformat())
-                store.configure(last_message=f'Scan complete: {len(ids)} Awaiting packing orders inspected. '+
+                store.configure(last_message=f'Scan complete: {len(pending)} Awaiting packing orders checked; {skipped} already imported, skipped. '+
                                 ('Preview only.' if not writes else 'Import run finished.')+
                                 (f' {failures} orders need source review.' if failures else ''))
             except SignInRequired as exc:

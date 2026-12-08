@@ -328,7 +328,7 @@ def test_manual_import_only_packing_with_timer_off_and_does_not_repeat(tmp_path,
         assert client.post('/orders/import',headers={'x-order-csrf':csrf}).status_code==200
         assert finished.wait(3)
         assert len(created)==expected
-        assert inspected==[sample().order_id,sample().order_id]
+        assert inspected==[sample().order_id]*(1 if expected else 2)
 
 def test_packing_result_view_excludes_previous_completed_orders(workspace,monkeypatch):
     from app.tests.test_orders import sample
@@ -451,3 +451,53 @@ def test_restart_marks_persisted_scan_interrupted(tmp_path,monkeypatch):
         run=client.get('/orders/status').json()['latest_run']
         assert run['state']=='failed'
         assert 'interrupted' in run['message']
+
+
+@pytest.mark.parametrize('state,shopify_id,skip',[
+    ('linked','gid://shopify/Order/1',True),
+    ('linked',None,False),('preview',None,False),
+    ('review','gid://shopify/Order/1',False),
+    ('validation_review','gid://shopify/Order/1',False),
+    ('uncertain','gid://shopify/Order/1',False),
+    ('tracking_uncertain','gid://shopify/Order/1',False),
+])
+def test_scan_skips_confirmed_imports_before_browser_detail(tmp_path,monkeypatch,state,shopify_id,skip):
+    import threading
+    import app.order_web as web
+    from app.tests.test_orders import sample
+    monkeypatch.setenv('BRIDGE_DEVELOPMENT','1')
+    finished=threading.Event();inspected=[];lookups=[]
+    order=sample()
+    class Browser:
+        def __init__(self,*args,**kwargs):pass
+        def start(self):pass
+        def close(self):pass
+        def scan_ids(self):return [order.order_id,order.order_id]
+        def detail(self,identity):inspected.append(identity);return order
+    class Shopify:
+        def __init__(self,*args):pass
+        async def check_scopes(self,**kwargs):pass
+        async def find(self,identity):lookups.append(identity);return None
+    original=web.OrderStore.configure
+    def configure(self,**values):
+        original(self,**values)
+        if values.get('latest_run',{}).get('state')=='completed':finished.set()
+    monkeypatch.setattr(web,'TikTokBrowser',Browser)
+    monkeypatch.setattr(web,'OrderShopify',Shopify)
+    monkeypatch.setattr(web.OrderStore,'configure',configure)
+    core=SimpleNamespace(settings=SimpleNamespace(data_dir=tmp_path),secrets=SecretBox.from_file(tmp_path/'key'),
+        get_credentials=lambda _:dict(shop_domain='test.myshopify.com'))
+    app=FastAPI();store=mount_orders(app,core,lambda _:None)
+    store.configure(shop_id=order.shop_id,target_shop='test.myshopify.com')
+    store.record(order,state,'Keep this record',shopify_id,tracking=[{'carrier':'Royal Mail','number':'ABC'}] if skip else None)
+    before=store.get(order.shop_id,order.order_id)
+    with TestClient(app) as client:
+        csrf=re.search(r'"csrf": "([^"]+)"',client.get('/orders').text)[1]
+        assert client.post('/orders/scan',headers={'x-order-csrf':csrf}).status_code==200
+        assert finished.wait(3)
+        assert inspected==([] if skip else [order.order_id])
+        assert lookups==([] if skip else [order.order_id])
+        if skip:
+            assert store.get(order.shop_id,order.order_id)==before
+            assert store.settings()['latest_run']['counts']['existing']==1
+            assert store.settings()['preview_verified'] is True
