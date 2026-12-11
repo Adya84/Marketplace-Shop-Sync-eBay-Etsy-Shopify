@@ -130,3 +130,49 @@ async def test_mismatched_shopify_total_requires_review():
             raise AssertionError('Unexpected operation')
     with pytest.raises(OrderProblem,match='total'):
         await OrderShopify(API()).create(sample())
+
+@pytest.mark.asyncio
+async def test_cancel_imported_order_without_refund_restock_or_notification():
+    from app.order_shopify import CANCEL_ORDER, CANCEL_STATUS
+    order=sample();calls=[]
+    class API:
+        async def graphql(self,query,variables=None):
+            calls.append((query,variables))
+            if query==CANCEL_STATUS:
+                return {'order':{'id':'gid://shopify/Order/1','tags':[
+                    'Shop Sync order import',f'TikTokOrderID:{order.order_id}',f'TikTokShopID:{order.shop_id}'],
+                    'cancelledAt':None,'displayFulfillmentStatus':'UNFULFILLED','fulfillments':[]}}
+            if query==CANCEL_ORDER:return {'orderCancel':{'job':{'id':'gid://shopify/Job/1','done':False},'orderCancelUserErrors':[]}}
+    result=await OrderShopify(API()).cancel(order,'gid://shopify/Order/1')
+    assert result=={'cancelled':False,'job_id':'gid://shopify/Job/1'}
+    assert len(calls)==2
+    assert 'refund: false' in CANCEL_ORDER and 'restock: false' in CANCEL_ORDER and 'notifyCustomer: false' in CANCEL_ORDER
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('change',[{'tags':[]},{'displayFulfillmentStatus':'FULFILLED'},{'fulfillments':[{'status':'SUCCESS'}]}])
+async def test_cancel_rejects_wrong_identity_or_shipped_orders(change):
+    order=sample()
+    class API:
+        async def graphql(self,query,variables=None):
+            assert 'mutation' not in query
+            value={'id':'gid://shopify/Order/1','tags':[
+                'Shop Sync order import',f'TikTokOrderID:{order.order_id}',f'TikTokShopID:{order.shop_id}'],
+                'cancelledAt':None,'displayFulfillmentStatus':'UNFULFILLED','fulfillments':[]}
+            value.update(change);return {'order':value}
+    with pytest.raises(OrderProblem):await OrderShopify(API()).cancel(order,'gid://shopify/Order/1')
+
+@pytest.mark.asyncio
+async def test_cancellation_job_is_polled_instead_of_resubmitted():
+    from app.order_shopify import CANCEL_STATUS,CANCEL_JOB
+    order=sample();queries=[]
+    class API:
+        async def graphql(self,query,variables=None):
+            queries.append(query)
+            assert 'mutation' not in query
+            if query==CANCEL_STATUS:return {'order':{'id':'gid://shopify/Order/1','tags':[
+                'Shop Sync order import',f'TikTokOrderID:{order.order_id}',f'TikTokShopID:{order.shop_id}'],
+                'cancelledAt':None,'displayFulfillmentStatus':'UNFULFILLED','fulfillments':[]}}
+            if query==CANCEL_JOB:return {'job':{'done':False}}
+    result=await OrderShopify(API()).cancel(order,'gid://shopify/Order/1',job_id='gid://shopify/Job/1')
+    assert result=={'cancelled':False,'job_id':'gid://shopify/Job/1'}
+    assert queries==[CANCEL_STATUS,CANCEL_JOB]

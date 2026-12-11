@@ -153,7 +153,8 @@ def test_timeout_stops_stalled_load_before_retry_without_losing_profile(monkeypa
 
 @pytest.mark.parametrize('count',[0,1])
 @pytest.mark.parametrize('redraw',[False,True])
-def test_queue_selects_packing_only_and_uses_filtered_count(count,redraw):
+@pytest.mark.parametrize('cancelled',[False,True])
+def test_queue_selects_packing_only_and_uses_filtered_count(count,redraw,cancelled):
     from app.order_browser import TikTokBrowser, ORIGIN
     selected=[False]; reads=[]
     class Element:
@@ -175,12 +176,12 @@ def test_queue_selects_packing_only_and_uses_filtered_count(count,redraw):
     class Link(Element):
         def __init__(self,i): self.i=i
         def get_attribute(self,_): return ORIGIN+'/order/detail?order_no='+self.i
-        def find_element(self,*_): return Element('Awaiting packing' if selected[0] else 'Awaiting collection')
+        def find_element(self,*_): return Element('Cancelled' if cancelled else 'Awaiting packing' if selected[0] else 'Awaiting collection')
     class Driver:
         current_url=ORIGIN+'/order'
         def get(self,_): pass
         def find_elements(self,by,selector):
-            if selector=='[role=tab]': return [Element('To ship 24')]
+            if selector=='[role=tab]': return [Element('Cancelled' if cancelled else 'To ship 24')]
             if selector=='button': return [Element('Filter')]
             if selector=='label':
                 return [Label(f'Awaiting packing\n({count})',lambda:selected.__setitem__(0,True)),Label('Awaiting collection (23)')]
@@ -188,7 +189,7 @@ def test_queue_selects_packing_only_and_uses_filtered_count(count,redraw):
                 reads.append(1)
                 if redraw and len(reads)>1:
                     selected[0]=False
-                return [Link('11111111111')]*count if selected[0] else [Link(str(11111111111+i)) for i in range(24)]
+                return [Link('11111111111')]*count if selected[0] or cancelled else [Link(str(11111111111+i)) for i in range(24)]
             if selector=='[aria-label="Next"]': return [Element()]
             if selector.startswith('//button'):
                 return [Element('Clear all',lambda:selected.__setitem__(0,False))] if 'Clear all' in selector else [Element('Apply')]
@@ -196,7 +197,7 @@ def test_queue_selects_packing_only_and_uses_filtered_count(count,redraw):
     browser=TikTokBrowser('unused',lambda:{}); browser.driver=Driver()
     browser.guard=lambda:None; browser.main_text=lambda:'Awaiting packing' if count else 'No orders'
     browser.wait=lambda fn:fn()
-    assert browser.scan_ids()==['11111111111']*count
+    assert (browser.scan_cancelled_ids() if cancelled else browser.scan_ids())==['11111111111']*count
 
 @pytest.mark.parametrize('permanent',[False,True])
 def test_queue_retries_stale_dom_read_without_replacing_browser(monkeypatch,permanent):
