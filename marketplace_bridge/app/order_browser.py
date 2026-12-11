@@ -355,6 +355,15 @@ class TikTokBrowser:
                     self.report(f'TikTok updated its queue; reading the fresh page (attempt {attempt+2} of 3)…')
                     time.sleep(1)
 
+    def scan_cancelled_ids(self):
+        from selenium.common.exceptions import StaleElementReferenceException
+        with self.lock:
+            for attempt in range(3):
+                try:return self._scan_ids(cancelled=True)
+                except StaleElementReferenceException:
+                    if attempt==2:raise OrderProblem('TikTok cancelled queue kept changing; next scan will retry.') from None
+                    time.sleep(1)
+
     def packing_option(self):
         from selenium.webdriver.common.by import By
         packing=[]
@@ -366,33 +375,35 @@ class TikTokBrowser:
         if len(packing)!=1: raise OrderProblem('Awaiting packing filter could not be verified')
         return packing[0]
 
-    def _scan_ids(self):
+    def _scan_ids(self,cancelled=False):
         from selenium.webdriver.common.by import By
         with self.lock:
             # Use the observed Seller Centre queue URL. Home-page card labels
             # can arrive as untranslated locale keys even after successful login.
-            self.navigate(ORIGIN+'/order?order_status[]=1&selected_sort=1&shop_region=GB&tab=to_ship')
+            self.navigate(ORIGIN+('/order?shop_region=GB&tab=cancelled' if cancelled else '/order?order_status[]=1&selected_sort=1&shop_region=GB&tab=to_ship'))
             self.check_login()
             self.wait(lambda:bool(self.driver.find_elements(By.CSS_SELECTOR,'[role=tab]')))
             self.wait(lambda:self.guard() is None)
             # Home link can retain saved filters. Refuse filtered results until reset.
-            tabs=[e for e in self.driver.find_elements(By.CSS_SELECTOR,'[role=tab]') if re.fullmatch(r'To ship\s*\d*',e.text.strip())]
-            if len(tabs)!=1: raise OrderProblem('To ship tab could not be verified')
+            tabs=[e for e in self.driver.find_elements(By.CSS_SELECTOR,'[role=tab]') if re.fullmatch(r'Cancelled\s*\d*' if cancelled else r'To ship\s*\d*',e.text.strip())]
+            if len(tabs)!=1: raise OrderProblem('Order queue tab could not be verified')
             tabs[0].click()
             filters=[e for e in self.driver.find_elements(By.CSS_SELECTOR,'button') if re.fullmatch(r'Filter(?:\s*\(\d+\))?',e.text.strip())]
             if len(filters)!=1: raise OrderProblem('Order filters could not be verified')
             filters[0].click()
             self.wait(lambda:bool(self.find_text('Clear all','button')))
             self.click_text('Clear all')
-            label,expected_count=self.packing_option()
-            label.click()
-            # React can replace the clicked label immediately. Read its new
-            # instance rather than dereferencing the pre-click DOM node.
-            label,current_count=self.packing_option()
-            if current_count!=expected_count:
-                raise OrderProblem('Awaiting packing queue changed; rescan required')
-            if not label.find_elements(By.CSS_SELECTOR,'input[type=radio]')[0].is_selected():
-                raise OrderProblem('Awaiting packing filter was not selected')
+            expected_count=None
+            if not cancelled:
+                label,expected_count=self.packing_option()
+                label.click()
+                # React can replace the clicked label immediately. Read its new
+                # instance rather than dereferencing the pre-click DOM node.
+                label,current_count=self.packing_option()
+                if current_count!=expected_count:
+                    raise OrderProblem('Awaiting packing queue changed; rescan required')
+                if not label.find_elements(By.CSS_SELECTOR,'input[type=radio]')[0].is_selected():
+                    raise OrderProblem('Awaiting packing filter was not selected')
             self.click_text('Apply')
             self.wait(lambda:not any(e.is_displayed() for e in self.driver.find_elements(By.CSS_SELECTOR,'[role=dialog]')))
             def page():
@@ -402,7 +413,7 @@ class TikTokBrowser:
                 for e in self.driver.find_elements(By.CSS_SELECTOR,'a[href*="/order/detail?order_no="]'):
                     if not e.is_displayed(): continue
                     row=e.find_element(By.XPATH,'ancestor::tr[1]')
-                    if 'Awaiting packing' not in lines(row.text): return None
+                    if ('Cancelled' if cancelled else 'Awaiting packing') not in lines(row.text): return None
                     value=parse_qs(urlparse(e.get_attribute('href')).query).get('order_no',[''])[0]
                     if re.fullmatch(r'\d{10,30}',value) and value not in ids: ids.append(value)
                 if not ids and not any(v in text for v in ('No orders','No data','No results')): return None
@@ -414,7 +425,7 @@ class TikTokBrowser:
             for _ in range(500):
                 # Wrap empty pages so WebDriverWait does not treat [] as loading.
                 ids=self.wait(ready_page)[0]
-                if not ids and expected_count==0: return []
+                if not ids and (cancelled or expected_count==0): return []
                 signature=tuple(ids)
                 if signature in seen: raise OrderProblem('Order pagination repeated; scan incomplete')
                 seen.add(signature); result.extend(i for i in ids if i not in result)
@@ -422,7 +433,7 @@ class TikTokBrowser:
                 if not nexts or len(nexts)!=1: raise OrderProblem('Order pagination could not be verified')
                 nxt=nexts[0]
                 if nxt.get_attribute('aria-disabled')=='true' or 'disabled' in (nxt.get_attribute('class') or ''):
-                    if len(result)!=expected_count: raise OrderProblem('Awaiting packing queue changed; rescan required')
+                    if expected_count is not None and len(result)!=expected_count: raise OrderProblem('Awaiting packing queue changed; rescan required')
                     return result
                 nxt.click()
                 def changed_page():

@@ -79,6 +79,12 @@ class OrderStore:
         with self.connect() as conn:
             return [self._decode(row) for row in conn.execute('SELECT * FROM order_bridge ORDER BY updated_at DESC LIMIT ?',(limit,))]
 
+    def cancellation_candidates(self,shop):
+        with self.connect() as conn:
+            rows=conn.execute("""SELECT * FROM order_bridge WHERE shop=? AND shopify_id IS NOT NULL
+                AND state!='cancelled'""",(shop,))
+            return [self._decode(row) for row in rows]
+
     def tracking_candidates(self,shop):
         with self.connect() as conn:
             rows=conn.execute("""SELECT * FROM order_bridge

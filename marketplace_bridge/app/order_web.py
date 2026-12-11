@@ -21,6 +21,7 @@ from .order_store import OrderStore
 from .order_shopify import OrderShopify
 from .order_sync import OrderSync
 from .workspace_navigation import workspace_navigation
+from .order_cancellations import sync_cancellations
 from .order_feedback import next_scan_seconds, summarize_run
 from pathlib import Path
 
@@ -110,6 +111,9 @@ def mount_orders(app,core,client_factory):
                 writes=(manual or config['enabled']) and not dry
                 shopify=OrderShopify(client_factory(credential))
                 await shopify.check_scopes(writes=writes)
+                # Confirm previously authorized cancellations independently of
+                # TikTok page availability, including after a restart.
+                await sync_cancellations(store,shopify,config['shop_id'],set(),writes=writes,lock_for=order_lock)
                 stage='TikTok browser'
                 store.configure(last_message='Checking TikTok browser…')
                 await asyncio.to_thread(browser.start)
@@ -117,6 +121,24 @@ def mount_orders(app,core,client_factory):
                 store.configure(last_message='Reading TikTok shipping queue…')
                 ids=await asyncio.to_thread(browser.scan_ids)
                 store.configure(active_packing_ids=ids)
+                cancellation_note=''
+                candidates=store.cancellation_candidates(config['shop_id'])
+                if any(row['source_id'] not in ids for row in candidates):
+                    stage='TikTok cancellations'
+                    store.configure(last_message='Checking TikTok cancellations for imported orders...')
+                    try:
+                        cancelled=set(await asyncio.to_thread(browser.scan_cancelled_ids))-set(ids)
+                        await sync_cancellations(store,shopify,config['shop_id'],cancelled,writes=writes,lock_for=order_lock)
+                        affected=[store.get(config['shop_id'],r['source_id']) for r in candidates
+                            if r['source_id'] in cancelled or r['state']=='cancellation_pending']
+                        if affected:
+                            cancellation_note=(' TikTok cancellations: '+str(sum(r['state']=='cancelled' for r in affected))+
+                                ' confirmed in Shopify, '+str(sum(r['state']=='cancellation_pending' for r in affected))+
+                                ' awaiting confirmation, '+str(sum(r['state']=='cancellation_review' for r in affected))+' need review.' if writes
+                                else f' {len(affected)} TikTok cancellations found; preview only, Shopify unchanged.')
+                    except SignInRequired:raise
+                    except Exception:
+                        cancellation_note=' TikTok cancellations could not be checked; next scan will retry.'
                 sync=OrderSync(store,shopify)
                 ready=0; failures=0; skipped=0
                 pending=list(dict.fromkeys(ids))
@@ -172,7 +194,7 @@ def mount_orders(app,core,client_factory):
                 store.configure(last_success_at=datetime.now(timezone.utc).isoformat())
                 store.configure(last_message=f'Scan complete: {len(pending)} Awaiting packing orders checked; {skipped} already imported, skipped. '+
                                 ('Preview only.' if not writes else 'Import run finished.')+
-                                (f' {failures} orders need source review.' if failures else ''))
+                                (f' {failures} orders need source review.' if failures else '')+cancellation_note)
             except SignInRequired as exc:
                 store.configure(enabled=False,preview_verified=False,last_message=str(exc))
             except OrderProblem as exc:
@@ -295,7 +317,7 @@ def mount_orders(app,core,client_factory):
         for row in store.list_orders():
             if config.get('results_hidden'): continue
             active=config.get('active_packing_ids')
-            if active is not None and (row['shop']!=config['shop_id'] or row['source_id'] not in active): continue
+            if active is not None and (row['shop']!=config['shop_id'] or (row['source_id'] not in active and row['state'] not in {'cancelled','cancellation_pending','cancellation_review'})): continue
             payload=row['payload']; items=payload.get('items',[])
             item_rows=[]
             for item in items:
@@ -331,7 +353,7 @@ def mount_orders(app,core,client_factory):
         <p>Start the browser, sign in below, save the verified account and actual weights, then preview before enabling imports. Session expiry pauses imports until you sign in again.</p></section>
         <section><h2>TikTok browser</h2><p>Sign in here on this Home Assistant host. Your browser session stays in the app’s private configuration.</p>
         <iframe title="TikTok sign in" src="'''+esc(base)+'''/orders/desktop/vnc.html?autoconnect=true&amp;reconnect=true&amp;reconnect_delay=3000&amp;resize=scale&amp;path='''+quote(base+'/orders/desktop/websockify?token='+csrf,safe='')+'''"></iframe></section>
-        <section><h2>Import preview and review</h2><p>Buyer discounts are included when importing paid orders for postage. Unknown weights, masked addresses, inconsistent item subtotals, cancelled orders and multiple parcels need review. No labels are purchased automatically.</p><div class="scroll"><table><thead><tr><th>TikTok order</th><th>Status</th><th>Items</th><th>Delivery</th><th>GBP</th><th>Review</th><th>Tracking</th></tr></thead><tbody>'''+''.join(rows)+'''</tbody></table></div></section>
+        <section><h2>Import preview and review</h2><p>Buyer discounts are included when importing paid orders for postage. Unknown weights, masked addresses, inconsistent item subtotals, multiple parcels and cancellations after shipment need review. Confirmed TikTok cancellations cancel the matching imported Shopify order during import checks. No labels are purchased automatically.</p><div class="scroll"><table><thead><tr><th>TikTok order</th><th>Status</th><th>Items</th><th>Delivery</th><th>GBP</th><th>Review</th><th>Tracking</th></tr></thead><tbody>'''+''.join(rows)+'''</tbody></table></div></section>
         </main><script>const cfg='''+boot+''';'''+Path(__file__).with_name('order_feedback.js').read_text(encoding='utf-8')+'''</script></body></html>''')
 
     @app.post('/orders/settings')

@@ -22,6 +22,16 @@ ORDER_TRACKING = '''query BridgeOrderTracking($id: ID!) {
     fulfillments(first: 50) { status trackingInfo { number company } }
   }
 }'''
+CANCEL_STATUS = """query BridgeCancellationStatus($id: ID!) {
+  order(id: $id) { id tags cancelledAt displayFulfillmentStatus fulfillments(first: 50) { status } }
+}"""
+CANCEL_ORDER = """mutation BridgeCancelOrder($id: ID!, $note: String!) {
+  orderCancel(orderId: $id, reason: OTHER, refund: false, restock: false,
+    notifyCustomer: false, staffNote: $note) {
+    job { id done } orderCancelUserErrors { field message }
+  }
+}"""
+CANCEL_JOB = """query BridgeCancellationJob($id: ID!) { job(id: $id) { done } }"""
 SCOPES = '{ currentAppInstallation { accessScopes { handle } } }'
 CUSTOMER_FIND='''query BridgeCustomer($query:String!){customers(first:10,query:$query){
  nodes{id defaultEmailAddress{emailAddress}} pageInfo{hasNextPage}}}'''
@@ -150,6 +160,29 @@ class OrderShopify:
             raise OrderProblem('Shopify order total differs from TikTok; review order before shipping')
         verify_shipping_address(order.get('shippingAddress'),payload['shippingAddress'])
         return order
+
+    async def cancel(self,source,shopify_id,job_id=None,*,allow_submit=True,before_submit=lambda:None):
+        source.validate_identity()
+        if source.marketplace!=self.marketplace:raise OrderProblem('Cancellation marketplace does not match')
+        order=(await self.client.graphql(CANCEL_STATUS,{'id':shopify_id})).get('order')
+        expected={'Shop Sync order import',f'{self.marketplace}OrderID:{source.order_id}',f'{self.marketplace}ShopID:{source.shop_id}'}
+        if not order or order['id']!=shopify_id or not expected<=set(order.get('tags',[])):
+            raise OrderProblem('Shopify cancellation identity could not be verified')
+        if order.get('cancelledAt'):return {'cancelled':True,'job_id':job_id}
+        if order.get('displayFulfillmentStatus')!='UNFULFILLED' or any(f.get('status')=='SUCCESS' for f in order.get('fulfillments',[])):
+            raise OrderProblem('Shopify order has already shipped or has active fulfillment; review cancellation manually')
+        if job_id:
+            job=(await self.client.graphql(CANCEL_JOB,{'id':job_id})).get('job')
+            if not job:raise OrderProblem('Shopify cancellation job is unavailable; review before retrying')
+            if job['done']:raise OrderProblem('Shopify cancellation finished without confirmed cancellation; review manually')
+            return {'cancelled':False,'job_id':job_id}
+        if not allow_submit:raise OrderProblem('Previous Shopify cancellation response was lost; verify the linked order before retrying')
+        before_submit()
+        result=(await self.client.graphql(CANCEL_ORDER,{'id':shopify_id,
+            'note':f'Cancelled on {self.marketplace}. Source order {source.order_id}. Refund handled on marketplace.'}))['orderCancel']
+        if result['orderCancelUserErrors'] or not result.get('job'):
+            raise OrderProblem('Shopify refused cancellation; review the linked order')
+        return {'cancelled':False,'job_id':result['job']['id']}
 
     async def fulfilled_order_ids(self,order_ids):
         query='''query BridgeTrackingCandidates($ids: [ID!]!) {
