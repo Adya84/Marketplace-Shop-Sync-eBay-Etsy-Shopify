@@ -508,8 +508,8 @@ def test_scan_skips_confirmed_imports_before_browser_detail(tmp_path,monkeypatch
             assert store.settings()['latest_run']['counts']['existing']==1
             assert store.settings()['preview_verified'] is True
 
-@pytest.mark.parametrize('confirmed,dry',[(False,False),(True,True),(True,False)])
-def test_tiktok_cancellation_detected_outside_packing_queue(tmp_path,monkeypatch,confirmed,dry):
+@pytest.mark.parametrize('confirmed,dry,prior',[(False,False,False),(True,True,False),(True,False,False),(False,False,True)])
+def test_tiktok_cancellation_detected_outside_packing_queue(tmp_path,monkeypatch,confirmed,dry,prior):
     import threading
     import app.order_web as web
     from app.tests.test_orders import sample
@@ -520,7 +520,9 @@ def test_tiktok_cancellation_detected_outside_packing_queue(tmp_path,monkeypatch
         def start(self):pass
         def close(self):pass
         def scan_ids(self):return []
-        def scan_cancelled_ids(self):return [order.order_id] if confirmed else []
+        def scan_cancelled_ids(self):
+            if prior:raise TimeoutError('TikTok unavailable')
+            return [order.order_id] if confirmed else []
         def detail(self,*args):raise AssertionError('cancelled order must not need full details')
     class Shopify:
         def __init__(self,*args):pass
@@ -537,11 +539,14 @@ def test_tiktok_cancellation_detected_outside_packing_queue(tmp_path,monkeypatch
         get_credentials=lambda _:dict(shop_domain='test.myshopify.com'))
     app=FastAPI();store=mount_orders(app,core,lambda _:None)
     store.configure(shop_id=order.shop_id,target_shop='test.myshopify.com',preview_verified=True)
-    store.record(order,'linked','Imported','gid://shopify/Order/1')
+    if prior:
+        from dataclasses import replace
+        order=replace(order,status='Cancelled')
+    store.record(order,'cancellation_pending' if prior else 'linked','Imported','gid://shopify/Order/1')
     with TestClient(app) as client:
         csrf=re.search(r'"csrf": "([^"]+)"',client.get('/orders').text)[1]
         assert client.post('/orders/'+('scan' if dry else 'import'),headers={'x-order-csrf':csrf}).status_code==200
         assert finished.wait(3)
-        assert calls==(['gid://shopify/Order/1'] if confirmed and not dry else [])
-        assert store.get(order.shop_id,order.order_id)['state']==('cancelled' if confirmed and not dry else 'linked')
-        if confirmed and not dry:assert 'Cancelled in Shopify after TikTok cancellation' in client.get('/orders').text
+        assert calls==(['gid://shopify/Order/1'] if (confirmed or prior) and not dry else [])
+        assert store.get(order.shop_id,order.order_id)['state']==('cancelled' if (confirmed or prior) and not dry else 'linked')
+        if (confirmed or prior) and not dry:assert 'Cancelled in Shopify after TikTok cancellation' in client.get('/orders').text

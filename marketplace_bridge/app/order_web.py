@@ -111,6 +111,9 @@ def mount_orders(app,core,client_factory):
                 writes=(manual or config['enabled']) and not dry
                 shopify=OrderShopify(client_factory(credential))
                 await shopify.check_scopes(writes=writes)
+                # Confirm previously authorized cancellations independently of
+                # TikTok page availability, including after a restart.
+                await sync_cancellations(store,shopify,config['shop_id'],set(),writes=writes,lock_for=order_lock)
                 stage='TikTok browser'
                 store.configure(last_message='Checking TikTok browser…')
                 await asyncio.to_thread(browser.start)

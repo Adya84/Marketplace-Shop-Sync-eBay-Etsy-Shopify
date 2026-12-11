@@ -12,7 +12,9 @@ async def unlocked():
 async def sync_cancellations(store,shopify,shop_id,cancelled_ids,*,writes,lock_for=None):
     for row in store.cancellation_candidates(shop_id):
         source_id=row['source_id']
-        if source_id not in cancelled_ids and row['state']!='cancellation_pending':continue
+        confirmed_before=(row['state'] in {'cancellation_pending','cancellation_review'}
+            and row['payload'].get('status')=='Cancelled')
+        if source_id not in cancelled_ids and not confirmed_before:continue
         if not writes:continue
         lock=lock_for(shop_id,source_id) if lock_for else unlocked()
         async with lock:

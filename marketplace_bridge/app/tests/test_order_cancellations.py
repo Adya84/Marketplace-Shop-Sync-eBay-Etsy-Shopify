@@ -56,9 +56,9 @@ async def test_lost_cancel_response_is_reconciled_without_resubmitting(tmp_path)
     await sync_cancellations(store,OrderShopify(API()),order.shop_id,{order.order_id},writes=True)
     assert store.get(order.shop_id,order.order_id)['state']=='cancellation_review'
     reopened=OrderStore(store.path,store.box)
-    await sync_cancellations(reopened,OrderShopify(API()),order.shop_id,{order.order_id},writes=True)
+    await sync_cancellations(reopened,OrderShopify(API()),order.shop_id,set(),writes=True)
     assert calls.count(CANCEL_ORDER)==1
     cancelled=True
-    await sync_cancellations(reopened,OrderShopify(API()),order.shop_id,{order.order_id},writes=True)
+    await sync_cancellations(reopened,OrderShopify(API()),order.shop_id,set(),writes=True)
     assert reopened.get(order.shop_id,order.order_id)['state']=='cancelled'
     assert calls.count(CANCEL_ORDER)==1
