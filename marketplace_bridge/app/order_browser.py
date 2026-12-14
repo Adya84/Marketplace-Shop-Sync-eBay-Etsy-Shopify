@@ -90,6 +90,8 @@ def parse_detail(text,shop_id,order_id,weights):
     items=[]
     block=[v for v in values[values.index('Current order')+1:values.index('Order history')]
            if v not in {'Seller-signed creator','Affiliate creator'}]
+    # Seller Centre adds this control after the final expanded item.
+    if block and re.fullmatch(r'Hide \d+ items',block[-1]):block.pop()
     pos=0
     while pos<len(block):
         match=re.fullmatch(r'SKU ID: (\d+)',block[pos])
@@ -326,12 +328,30 @@ class TikTokBrowser:
         self.guard()
         return self.driver.find_element(By.CSS_SELECTOR,'main, [role=main]').text
 
+    def expand_order_items(self):
+        from selenium.webdriver.common.by import By
+        labels=[v for v in lines(self.main_text()) if re.fullmatch(r'Show more items \(\d+ in total\)',v)]
+        if not labels:return
+        if len(labels)!=1:raise OrderProblem('Multiple hidden item lists require review')
+        label=labels[0]
+        # Choose the innermost exact label, avoiding parent/child duplicate hits.
+        matches=[e for e in self.driver.find_elements(By.XPATH,
+            f"//*[normalize-space(.)='{label}' and not(*[normalize-space(.)='{label}'])]") if e.is_displayed()]
+        if len(matches)!=1:raise OrderProblem('Hidden order items could not be expanded')
+        matches[0].click()
+        expected=int(re.search(r'\((\d+) in total\)',label)[1])
+        def expanded():
+            values=lines(self.main_text())
+            return label not in values and sum(bool(re.fullmatch(r'SKU ID: \d+',v)) for v in values)==expected
+        self.wait(expanded)
+
     def detail(self,order_id):
         with self.lock:
             if not re.fullmatch(r'\d{10,30}',order_id): raise OrderProblem('Invalid source order ID')
             self.navigate(ORIGIN+'/order/detail?order_no='+order_id+'&shop_region=GB')
             self.wait(lambda:order_id in self.main_text() and bool(re.search(
                 r'(?:^|\n)(?:GIR\s?0AA|[A-Z]{1,2}\d[A-Z\d]?\s?\d[A-Z]{2})(?:\n|$)',self.main_text(),re.I)))
+            self.expand_order_items()
             config=self.settings()
             order=parse_detail(self.main_text(),config['shop_id'],order_id,config['weights'])
             logistics=self.find_text('Logistics information','button')
