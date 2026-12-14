@@ -16,7 +16,7 @@ table.parentElement.before(weightNotice);
 const weightField='input[data-weight-sku]';
 const editingWeight=()=>weightSaving||document.activeElement?.matches(weightField);
 clear.onclick=async()=>{if(weightSaving)return;try{await send('clear-results');table.querySelector('tbody').replaceChildren();summary.textContent='Displayed results cleared. Import records and duplicate protection are retained.'}catch(e){byId('action-status').textContent=e.message}};
-for(const id of ['shop_name','shop_id','target_shop','weights','carriers','enabled']){
+for(const id of ['shop_name','shop_id','target_shop','weights','enabled']){
  byId(id).addEventListener('input',()=>{if(id==='weights')weightsDirty=true;editRevision++;dirty=true;saveNotice.textContent='Unsaved changes';saveNotice.style.color='#924000'});
 }
 async function send(path,body){
@@ -91,8 +91,8 @@ async function status(){try{
 function tick(){if(deadline===null){countdown.textContent=countdown.dataset.state||'Next scan time unavailable';return}const n=Math.max(0,Math.ceil((deadline-Date.now())/1000));countdown.textContent=n?'Next scan in '+Math.floor(n/60)+':'+String(n%60).padStart(2,'0'):'Next scan due — waiting to start'}
 async function act(path){if(busy)return;busy=true;byId('action-status').textContent='Sending request…';try{await send(path);byId('action-status').textContent=path==='import'?'Import request accepted.':path==='scan'?'Preview request accepted.':'Browser start requested.';await status()}catch(e){byId('action-status').textContent=e.message}finally{busy=false}}
 async function save(){if(saving||weightSaving)return;const submittedRevision=editRevision;saving=true;saveNotice.textContent='Saving…';saveNotice.style.color='#18213b';try{
- let weights,carriers;try{weights=JSON.parse(byId('weights').value);carriers=JSON.parse(byId('carriers').value)}catch(e){throw Error('Invalid weights or carrier JSON. Changes were not saved.')}
- const data=await send('settings',{shop_name:byId('shop_name').value,shop_id:byId('shop_id').value,target_shop:byId('target_shop').value,weights,carriers,enabled:byId('enabled').checked});
+ let weights;try{weights=JSON.parse(byId('weights').value)}catch(e){throw Error('Invalid weights JSON. Changes were not saved.')}
+ const data=await send('settings',{shop_name:byId('shop_name').value,shop_id:byId('shop_id').value,target_shop:byId('target_shop').value,weights,enabled:byId('enabled').checked});
  lastResult=null;weightRevision++;
  dirty=editRevision!==submittedRevision;if(!dirty)weightsDirty=false;delete saveNotice.dataset.error;saveNotice.textContent=dirty?'Earlier settings saved; newer changes are unsaved.':'Settings saved at '+stamp(data.saved_at);saveNotice.style.color=dirty?'#924000':'#166534';
  }catch(e){saveNotice.dataset.error='true';saveNotice.textContent='Not saved: '+e.message;saveNotice.style.color='#b91c1c'}finally{saving=false;await status()}}
