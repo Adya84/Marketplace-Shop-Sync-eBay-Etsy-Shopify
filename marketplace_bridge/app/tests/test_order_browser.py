@@ -411,3 +411,44 @@ def test_discount_mismatch_does_not_invent_allocation():
 def test_tracking_panel_requires_unique_values():
     assert parse_tracking('Basic info\nTracking ID\nTEST123\nShipping provider\nRoyal Mail\nDelivery option')=={'number':'TEST123','carrier':'Royal Mail'}
     with pytest.raises(OrderProblem): parse_tracking('Tracking ID\nTEST123\nTracking ID\nOTHER\nShipping provider\nRoyal Mail')
+
+
+def test_expanded_three_item_order_ignores_only_the_collapse_control():
+    items='''SKU ID: 1729753399730346119
+Picky Bits Board
+Medium Grooved 300mm / 200mm, Standard M&S
+£16.99 x 1
+Affiliate creator
+SKU ID: 1729753399731525767
+Picky Bits Board
+Paddle Handle 340mm / 170mm, Standard M&S
+£16.99 x 1
+Affiliate creator
+SKU ID: 1730020322086066311
+Picky Bits Board
+Wine Board 230mm / 150mm, Standard M&S
+£11.99 x 1
+Affiliate creator
+Hide 3 items'''
+    text=DETAIL.replace('SKU ID: 1729826906594384007\nPhoto slate\nSquare 100mm\n£6.99 x 1',items).replace('£6.99','£45.97').replace('1 item included','3 items included')
+    order=parse_detail(text,'7496165985360775303','576970938340776741',{
+        '1729753399730346119':700,'1729753399731525767':500,'1730020322086066311':500})
+    order.validate()
+    assert len(order.items)==3 and order.total=='45.97'
+    assert [i['weight_grams'] for i in order.items]==[700,500,500]
+
+
+def test_browser_expands_hidden_order_items_before_reading():
+    from app.order_browser import TikTokBrowser
+    text=['Show more items (3 in total)'];clicked=[]
+    class Control:
+        def is_displayed(self):return True
+        def click(self):clicked.append(True);text[0]='SKU ID: 1\nSKU ID: 2\nSKU ID: 3\nHide 3 items'
+    class Driver:
+        def find_elements(self,*args):return [Control()]
+    browser=TikTokBrowser('unused',lambda:{})
+    browser.driver=Driver();browser.main_text=lambda:text[0]
+    def wait(fn):assert fn()
+    browser.wait=wait
+    browser.expand_order_items()
+    assert clicked==[True] and text[0].endswith('Hide 3 items')
