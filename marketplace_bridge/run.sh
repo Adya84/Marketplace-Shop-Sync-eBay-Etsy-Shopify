@@ -24,7 +24,6 @@ if command -v chromium-browser >/dev/null 2>&1; then
         websockify --web=/usr/share/novnc "127.0.0.1:$websocket_port" "127.0.0.1:$vnc_port" &
     }
     start_desktop :99 5900 6080
-    start_desktop :100 5903 6083
 fi
 # Preserve the real socket peer for the Ingress-only browser/order routes.
 exec python3 -m uvicorn app.main_v8:app --host 0.0.0.0 --port 8099 --no-proxy-headers --no-access-log

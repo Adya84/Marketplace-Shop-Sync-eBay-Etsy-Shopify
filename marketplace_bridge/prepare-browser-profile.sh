@@ -1,6 +1,6 @@
 #!/bin/sh
 set -eu
-for profile in /config/tiktok-browser /config/tiktok-tracking-browser; do
+for profile in /config/tiktok-browser; do
     if [ -L "$profile" ]; then
         echo 'Shop Sync: refusing a symlinked browser profile' >&2
         exit 1
