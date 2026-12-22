@@ -80,7 +80,7 @@ def test_empty_queue_verifies_preview_but_signout_pauses_without_writes(tmp_path
         def __init__(self,*_,**kwargs): pass
         def start(self): pass
         def close(self): pass
-        def scan_cancelled_ids(self):return []
+        def scan_cancelled_ids(self,order_ids=None):return []
         def scan_ids(self):
             if signed_out: raise SignInRequired('TikTok sign-in expired; sign in again.')
             return []
@@ -196,11 +196,12 @@ def test_manual_import_only_packing_with_timer_off_and_does_not_repeat(tmp_path,
         def __init__(self,*args,**kwargs): pass
         def start(self): pass
         def close(self): pass
-        def scan_cancelled_ids(self):return []
+        def scan_cancelled_ids(self,order_ids=None):return []
         def scan_ids(self): return [sample().order_id]
         def detail(self,order_id): inspected.append(order_id); return replace(sample(),status=status)
     class Shopify:
         def __init__(self,*args): pass
+        async def unfulfilled_order_ids(self,ids):return set(ids)
         async def check_scopes(self,**kwargs): pass
         async def find(self,_): return {'id':'gid://shopify/Order/1'} if created else None
         async def create(self,order): created.append(order);return {'id':'gid://shopify/Order/1'}
@@ -252,10 +253,11 @@ def test_scan_failure_reports_stage_and_type_without_exception_content(tmp_path,
         def __init__(self,*args,**kwargs): pass
         def start(self): pass
         def close(self): pass
-        def scan_cancelled_ids(self):return []
+        def scan_cancelled_ids(self,order_ids=None):return []
         def scan_ids(self): raise TimeoutError('private customer or session data')
     class Shopify:
         def __init__(self,*args): pass
+        async def unfulfilled_order_ids(self,ids):return set(ids)
         async def check_scopes(self,**kwargs): pass
     original=web.OrderStore.configure
     def configure(self,**values):
@@ -288,13 +290,14 @@ def test_review_order_does_not_block_verified_orders(tmp_path,monkeypatch,valid_
         def __init__(self,*args,**kwargs): pass
         def start(self): pass
         def close(self): pass
-        def scan_cancelled_ids(self):return []
+        def scan_cancelled_ids(self,order_ids=None):return []
         def scan_ids(self): return [broken,*([sample().order_id] if valid_order else [])]
         def detail(self,order_id):
             if order_id==broken: raise OrderProblem('Source page layout requires review')
             return sample()
     class Shopify:
         def __init__(self,*args): pass
+        async def unfulfilled_order_ids(self,ids):return set(ids)
         async def check_scopes(self,**kwargs): pass
         async def find(self,_): return None
         async def create(self,order): created.append(order.order_id); return {'id':'gid://shopify/Order/1'}
@@ -373,11 +376,12 @@ def test_scan_skips_confirmed_imports_before_browser_detail(tmp_path,monkeypatch
         def __init__(self,*args,**kwargs):pass
         def start(self):pass
         def close(self):pass
-        def scan_cancelled_ids(self):return []
+        def scan_cancelled_ids(self,order_ids=None):return []
         def scan_ids(self):return [order.order_id,order.order_id]
         def detail(self,identity):inspected.append(identity);return order
     class Shopify:
         def __init__(self,*args):pass
+        async def unfulfilled_order_ids(self,ids):return set(ids)
         async def check_scopes(self,**kwargs):pass
         async def find(self,identity):lookups.append(identity);return None
     original=web.OrderStore.configure
@@ -404,24 +408,27 @@ def test_scan_skips_confirmed_imports_before_browser_detail(tmp_path,monkeypatch
             assert store.settings()['latest_run']['counts']['existing']==1
             assert store.settings()['preview_verified'] is True
 
-@pytest.mark.parametrize('confirmed,dry,prior',[(False,False,False),(True,True,False),(True,False,False),(False,False,True)])
-def test_tiktok_cancellation_detected_outside_packing_queue(tmp_path,monkeypatch,confirmed,dry,prior):
+@pytest.mark.parametrize('confirmed,dry,prior,eligible',[(False,False,False,True),(True,True,False,True),(True,False,False,True),(False,False,True,True),(True,False,False,False)])
+def test_tiktok_cancellation_detected_outside_packing_queue(tmp_path,monkeypatch,confirmed,dry,prior,eligible):
     import threading
     import app.order_web as web
     from app.tests.test_orders import sample
     monkeypatch.setenv('BRIDGE_DEVELOPMENT','1')
-    finished=threading.Event();calls=[];order=sample()
+    finished=threading.Event();calls=[];searches=[];order=sample()
     class Browser:
         def __init__(self,*args,**kwargs):pass
         def start(self):pass
         def close(self):pass
         def scan_ids(self):return []
-        def scan_cancelled_ids(self):
+        def scan_cancelled_ids(self,order_ids=None):
+            searches.append(order_ids)
+            assert order_ids==[order.order_id]
             if prior:raise TimeoutError('TikTok unavailable')
             return [order.order_id] if confirmed else []
         def detail(self,*args):raise AssertionError('cancelled order must not need full details')
     class Shopify:
         def __init__(self,*args):pass
+        async def unfulfilled_order_ids(self,ids):return set(ids) if eligible else set()
         async def check_scopes(self,**kwargs):pass
         async def cancel(self,source,id,**kwargs):
             calls.append(id);return {'cancelled':True}
@@ -443,6 +450,7 @@ def test_tiktok_cancellation_detected_outside_packing_queue(tmp_path,monkeypatch
         csrf=re.search(r'"csrf": "([^"]+)"',client.get('/orders').text)[1]
         assert client.post('/orders/'+('scan' if dry else 'import'),headers={'x-order-csrf':csrf}).status_code==200
         assert finished.wait(3)
-        assert calls==(['gid://shopify/Order/1'] if (confirmed or prior) and not dry else [])
-        assert store.get(order.shop_id,order.order_id)['state']==('cancelled' if (confirmed or prior) and not dry else 'linked')
-        if (confirmed or prior) and not dry:assert 'Cancelled in Shopify after TikTok cancellation' in client.get('/orders').text
+        if not eligible or prior:assert searches==[]
+        assert calls==(['gid://shopify/Order/1'] if ((confirmed and eligible) or prior) and not dry else [])
+        assert store.get(order.shop_id,order.order_id)['state']==('cancelled' if ((confirmed and eligible) or prior) and not dry else 'linked')
+        if ((confirmed and eligible) or prior) and not dry:assert 'Cancelled in Shopify after TikTok cancellation' in client.get('/orders').text

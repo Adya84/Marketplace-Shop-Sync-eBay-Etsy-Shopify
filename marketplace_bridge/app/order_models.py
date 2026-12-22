@@ -7,6 +7,11 @@ import re
 class OrderProblem(ValueError):
     pass
 
+class CancellationManualReview(OrderProblem):
+    """A settled cancellation blocker requiring a person to resolve it."""
+    pass
+
+
 class SignInRequired(OrderProblem):
     pass
 

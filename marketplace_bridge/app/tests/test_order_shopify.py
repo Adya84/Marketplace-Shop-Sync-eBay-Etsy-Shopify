@@ -176,3 +176,16 @@ async def test_cancellation_job_is_polled_instead_of_resubmitted():
     result=await OrderShopify(API()).cancel(order,'gid://shopify/Order/1',job_id='gid://shopify/Job/1')
     assert result=={'cancelled':False,'job_id':'gid://shopify/Job/1'}
     assert queries==[CANCEL_STATUS,CANCEL_JOB]
+
+@pytest.mark.asyncio
+async def test_cancellation_precheck_batches_only_unfulfilled_orders():
+    calls=[]
+    class API:
+        async def graphql(self,query,variables=None):
+            calls.append(variables['ids'])
+            return {'nodes':[{'id':id,'cancelledAt':None if id!='cancelled' else 'date',
+                'displayFulfillmentStatus':'FULFILLED' if id=='shipped' else 'UNFULFILLED'} for id in variables['ids']]}
+    ids=['shipped','cancelled',*[str(i) for i in range(51)]]
+    result=await OrderShopify(API()).unfulfilled_order_ids(ids)
+    assert result=={str(i) for i in range(51)}
+    assert [len(c) for c in calls]==[50,3]

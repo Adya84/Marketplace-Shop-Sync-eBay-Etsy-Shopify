@@ -375,9 +375,28 @@ class TikTokBrowser:
                     self.report(f'TikTok updated its queue; reading the fresh page (attempt {attempt+2} of 3)…')
                     time.sleep(1)
 
-    def scan_cancelled_ids(self):
+    def scan_cancelled_ids(self,order_ids=None):
         from selenium.common.exceptions import StaleElementReferenceException
+        targets=None if order_ids is None else sorted(set(order_ids))
+        if targets==[]:return []
+        if targets is not None and any(not isinstance(id,str) or not re.fullmatch(r'\d{10,30}',id) for id in targets):
+            raise OrderProblem('Invalid cancellation order ID')
         with self.lock:
+            if targets is not None:
+                result=[]
+                statuses={'Awaiting packing','Awaiting shipment','Awaiting collection','In transit','Delivered','Completed','Cancelled','Unpaid'}
+                for index,source_id in enumerate(targets,1):
+                    self.report(f'Checking TikTok cancellation {index} of {len(targets)}...')
+                    self.navigate(ORIGIN+'/order/detail?order_no='+source_id+'&shop_region=GB')
+                    def status_ready():
+                        self.guard()
+                        values=lines(self.main_text())
+                        if source_id not in values[:8]:return False
+                        found=set(values[:20])&statuses
+                        if len(found)>1:raise OrderProblem('TikTok cancellation status is ambiguous')
+                        return next(iter(found)) if found else False
+                    if self.wait(status_ready)=='Cancelled':result.append(source_id)
+                return result
             for attempt in range(3):
                 try:return self._scan_ids(cancelled=True)
                 except StaleElementReferenceException:

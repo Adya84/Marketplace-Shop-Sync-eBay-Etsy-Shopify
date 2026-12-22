@@ -121,12 +121,16 @@ def mount_orders(app,core,client_factory):
                 store.configure(active_packing_ids=ids)
                 cancellation_note=''
                 candidates=store.cancellation_candidates(config['shop_id'])
-                if any(row['source_id'] not in ids for row in candidates):
+                discovery=[row for row in candidates if row['source_id'] not in ids
+                    and row['state'] not in {'cancellation_pending','cancellation_review'}]
+                if discovery:
                     stage='TikTok cancellations'
                     store.configure(last_message='Checking TikTok cancellations for imported orders...')
                     try:
-                        cancelled=set(await asyncio.to_thread(browser.scan_cancelled_ids))-set(ids)
-                        await sync_cancellations(store,shopify,config['shop_id'],cancelled,writes=writes,lock_for=order_lock)
+                        eligible=await shopify.unfulfilled_order_ids(list(dict.fromkeys(r['shopify_id'] for r in discovery)))
+                        wanted=[r['source_id'] for r in discovery if r['shopify_id'] in eligible]
+                        cancelled=set(await asyncio.to_thread(browser.scan_cancelled_ids,wanted)) if wanted else set()
+                        await sync_cancellations(store,shopify,config['shop_id'],cancelled,writes=writes,lock_for=order_lock,new_only=True)
                         affected=[store.get(config['shop_id'],r['source_id']) for r in candidates
                             if r['source_id'] in cancelled or r['state']=='cancellation_pending']
                         if affected:

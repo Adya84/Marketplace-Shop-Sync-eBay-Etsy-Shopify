@@ -452,3 +452,21 @@ def test_browser_expands_hidden_order_items_before_reading():
     browser.wait=wait
     browser.expand_order_items()
     assert clicked==[True] and text[0].endswith('Hide 3 items')
+
+
+def test_cancelled_search_uses_exact_candidate_ids_without_history_pagination():
+    from app.order_browser import TikTokBrowser,ORIGIN
+    calls=[];current=[''];first='11111111111';second='22222222222'
+    browser=TikTokBrowser('unused',lambda:{})
+    def navigate(url):
+        calls.append(url)
+        current[0]=first if first in url else second
+    browser.navigate=navigate;browser.guard=lambda:None
+    browser.main_text=lambda:'Back\n'+current[0]+'\n'+('Awaiting collection' if current[0]==first else 'Cancelled')
+    def wait(fn):
+        result=fn();assert result;return result
+    browser.wait=wait
+    assert browser.scan_cancelled_ids([first,second])==[second]
+    assert calls==[ORIGIN+'/order/detail?order_no='+id+'&shop_region=GB' for id in [first,second]]
+    assert browser.scan_cancelled_ids([])==[]
+    assert len(calls)==2
