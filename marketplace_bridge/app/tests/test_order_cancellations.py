@@ -1,7 +1,7 @@
 import pytest
 from app.order_cancellations import sync_cancellations
 from app.order_store import OrderStore
-from app.order_models import OrderProblem
+from app.order_models import OrderProblem, CancellationManualReview
 from app.security import SecretBox
 from app.tests.test_orders import sample
 
@@ -32,7 +32,7 @@ async def test_cancellation_failures_remain_reviewable(tmp_path):
     store=OrderStore(tmp_path/'orders.db',SecretBox.from_file(tmp_path/'key'))
     order=sample();store.record(order,'linked','Imported','gid://shopify/Order/1')
     class Shopify:
-        async def cancel(self,*args,**kwargs):raise OrderProblem('Shopify order has already shipped')
+        async def cancel(self,*args,**kwargs):raise CancellationManualReview('Shopify order has already shipped')
     await sync_cancellations(store,Shopify(),order.shop_id,{order.order_id},writes=True)
     row=store.get(order.shop_id,order.order_id)
     assert row['state']=='cancellation_review' and 'already shipped' in row['message']
@@ -54,7 +54,7 @@ async def test_lost_cancel_response_is_reconciled_without_resubmitting(tmp_path)
                     'displayFulfillmentStatus':'UNFULFILLED','fulfillments':[]}}
             if query==CANCEL_ORDER:raise TimeoutError('response lost')
     await sync_cancellations(store,OrderShopify(API()),order.shop_id,{order.order_id},writes=True)
-    assert store.get(order.shop_id,order.order_id)['state']=='cancellation_review'
+    assert store.get(order.shop_id,order.order_id)['state']=='cancellation_pending'
     reopened=OrderStore(store.path,store.box)
     await sync_cancellations(reopened,OrderShopify(API()),order.shop_id,set(),writes=True)
     assert calls.count(CANCEL_ORDER)==1
@@ -62,3 +62,34 @@ async def test_lost_cancel_response_is_reconciled_without_resubmitting(tmp_path)
     await sync_cancellations(reopened,OrderShopify(API()),order.shop_id,set(),writes=True)
     assert reopened.get(order.shop_id,order.order_id)['state']=='cancelled'
     assert calls.count(CANCEL_ORDER)==1
+
+@pytest.mark.asyncio
+async def test_manual_cancellation_review_is_not_repeated(tmp_path):
+    from app.order_models import CancellationManualReview
+    store=OrderStore(tmp_path/'orders.db',SecretBox.from_file(tmp_path/'key'))
+    order=sample();store.record(order,'linked','Imported','gid://shopify/Order/1')
+    calls=[]
+    class Shopify:
+        async def cancel(self,*args,**kwargs):
+            calls.append(True);kwargs['before_submit']();raise CancellationManualReview('Already shipped')
+    await sync_cancellations(store,Shopify(),order.shop_id,{order.order_id},writes=True)
+    reopened=OrderStore(store.path,store.box)
+    await sync_cancellations(reopened,Shopify(),order.shop_id,{order.order_id},writes=True)
+    assert calls==[True]
+    assert reopened.get(order.shop_id,order.order_id)['state']=='cancellation_review'
+
+
+@pytest.mark.asyncio
+async def test_pending_cancellation_is_not_polled_again_during_discovery(tmp_path):
+    from dataclasses import replace
+    store=OrderStore(tmp_path/'orders.db',SecretBox.from_file(tmp_path/'key'))
+    order=replace(sample(),status='Cancelled')
+    store.record(order,'cancellation_pending','Submitted','gid://shopify/Order/1')
+    store.configure(cancellation_jobs={'gid://shopify/Order/1':'gid://shopify/Job/1'})
+    calls=[]
+    class Shopify:
+        async def cancel(self,*args,**kwargs):
+            calls.append(True);return {'cancelled':False,'job_id':'gid://shopify/Job/1'}
+    await sync_cancellations(store,Shopify(),order.shop_id,set(),writes=True)
+    await sync_cancellations(store,Shopify(),order.shop_id,{order.order_id},writes=True,new_only=True)
+    assert calls==[True]
